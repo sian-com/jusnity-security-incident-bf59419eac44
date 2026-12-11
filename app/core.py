@@ -47,12 +47,18 @@ def require_editor(authorization: str | None) -> None:
 
 def read_verified(rel: str) -> str:
     """Read a template and compare it with the build-time hash before it is served."""
-    data = (SITE_ROOT / rel).read_bytes()
+    try:
+        data = (SITE_ROOT / rel).read_bytes()
+    except OSError as e:
+        raise IntegrityMismatch(rel, f"unreadable:{type(e).__name__}") from e
     actual = hashlib.sha256(data).hexdigest()
     expected = MANIFEST.get(rel)
     if expected is None or not hmac.compare_digest(expected, actual):
         raise IntegrityMismatch(rel, actual)
-    return data.decode("utf-8")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise IntegrityMismatch(rel, actual) from e
 
 
 def record_alert(kind: str, target: str, detail: str) -> None:
