@@ -1,9 +1,8 @@
-"""Teaching lab: a tiny fictional CMS for an association's website (vulnerable main branch).
+"""Teaching lab: a tiny fictional CMS for an association's website (hardened solution branch).
 
-All data is fictional. This app is intentionally vulnerable. Run it only on 127.0.0.1.
+All data is fictional. Run it only on 127.0.0.1.
 """
 import json
-import mimetypes
 from pathlib import Path
 
 import psycopg
@@ -11,11 +10,18 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 import plugin_media
-from core import SERVICE_ID, SITE_ROOT, UPLOAD_DIR, VARIANT, db, require_editor
+from core import (SERVICE_ID, UPLOAD_DIR, VARIANT, IntegrityMismatch, db, read_verified,
+                  record_alert, require_editor)
 
 PAGES = {"index": "pages/index.html", "news": "pages/news.html"}
 FOOTER = "partials/footer.html"
 COMPONENTS = json.loads(Path(__file__).with_name("components.json").read_text(encoding="utf-8"))
+
+MAINTENANCE_HTML = (
+    "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><title>公開停止中（教材）</title></head>"
+    "<body data-lab-maintenance=\"page-integrity\"><h1>公開を一時停止しています</h1>"
+    "<p>安全確認のため、このページの公開を止めています（教材・架空）。</p></body></html>"
+)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(plugin_media.router)
@@ -32,10 +38,14 @@ def ready():
 
 
 def render(page: str) -> HTMLResponse:
-    # Templates and the shared footer are read from the writable site directory on every request.
-    tpl = (SITE_ROOT / PAGES[page]).read_text(encoding="utf-8")
-    footer = (SITE_ROOT / FOOTER).read_text(encoding="utf-8")
-    return HTMLResponse(tpl.replace("<!--#include footer-->", footer))
+    # Layer 3: every part is checked against the build-time hash; a mismatch stops publication.
+    try:
+        tpl = read_verified(PAGES[page])
+        footer = read_verified(FOOTER)
+    except IntegrityMismatch as e:
+        record_alert("page_integrity_mismatch", e.rel, f"page={page} sha256={e.actual[:16]}")
+        return HTMLResponse(MAINTENANCE_HTML, status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "3600"})
+    return HTMLResponse(tpl.replace("<!--#include footer-->", footer), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -48,13 +58,17 @@ def news():
     return render("news")
 
 
-@app.get("/uploads/{name:path}")
+@app.get("/uploads/{name}")
 def uploaded(name: str):
+    kind = plugin_media.media_kind(name)
     p = UPLOAD_DIR / name
-    if not p.is_file():
+    if kind is None or not p.is_file():
         raise HTTPException(status_code=404, detail="not_found")
-    ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
-    return Response(p.read_bytes(), media_type=ctype)
+    return Response(
+        p.read_bytes(),
+        media_type=plugin_media.CONTENT_TYPES[kind],
+        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"},
+    )
 
 
 @app.get("/cms/admin/pages")

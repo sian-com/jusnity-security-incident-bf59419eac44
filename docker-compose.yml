@@ -1,4 +1,4 @@
-name: jusnity-lab-d191-main
+name: jusnity-lab-d191-solution
 
 services:
   db:
@@ -23,8 +23,8 @@ services:
       DATABASE_URL: postgresql://lab_cms_app:lab_cms_app_demo_pass@db:5432/lab_cms
       LAB_CMS_EDITOR_KEY: lab_editor_demo_key_change_me
     volumes:
-      # Page templates, shared parts and uploaded media all live in one writable volume.
-      - lab_site:/srv/site
+      # Only uploaded media is writable. Page templates are baked into the image (root-owned, read-only).
+      - lab_uploads:/srv/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -49,7 +49,7 @@ services:
       - frontend
 
 volumes:
-  lab_site:
+  lab_uploads:
 
 networks:
   frontend:

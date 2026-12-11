@@ -1,5 +1,7 @@
-"""Shared pieces of the teaching CMS (vulnerable main branch). All data is fictional."""
+"""Shared pieces of the teaching CMS (hardened solution branch). All data is fictional."""
+import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
 
@@ -7,13 +9,24 @@ import psycopg
 from fastapi import HTTPException
 
 SERVICE_ID = "jusnity-lab-d191-cms"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 DATABASE_URL = os.environ["DATABASE_URL"]
 EDITOR_KEY = os.environ.get("LAB_CMS_EDITOR_KEY", "")
 
-# Page templates, shared parts and uploaded media share one writable directory tree.
-SITE_ROOT = Path("/srv/site")
-UPLOAD_DIR = SITE_ROOT / "uploads"
+# Layer 2: page templates live in the image (root-owned, read-only); only uploads are writable.
+SITE_ROOT = Path("/app/site")
+UPLOAD_DIR = Path("/srv/uploads")
+
+# Layer 3: SHA-256 of every template, recorded at build time (root-owned, read once at start).
+MANIFEST_PATH = Path("/app/site.manifest.json")
+MANIFEST: dict[str, str] = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
+class IntegrityMismatch(Exception):
+    def __init__(self, rel: str, actual: str):
+        super().__init__(rel)
+        self.rel = rel
+        self.actual = actual
 
 
 def db():
@@ -30,3 +43,25 @@ def require_editor(authorization: str | None) -> None:
     key = bearer(authorization)
     if not key or not EDITOR_KEY or not hmac.compare_digest(key, EDITOR_KEY):
         raise HTTPException(status_code=401, detail="authentication_required")
+
+
+def read_verified(rel: str) -> str:
+    """Read a template and compare it with the build-time hash before it is served."""
+    data = (SITE_ROOT / rel).read_bytes()
+    actual = hashlib.sha256(data).hexdigest()
+    expected = MANIFEST.get(rel)
+    if expected is None or not hmac.compare_digest(expected, actual):
+        raise IntegrityMismatch(rel, actual)
+    return data.decode("utf-8")
+
+
+def record_alert(kind: str, target: str, detail: str) -> None:
+    try:
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO security_alerts (kind, target, detail) VALUES (%s, %s, %s)",
+                (kind, target, detail[:200]),
+            )
+    except psycopg.Error:
+        # The page is withheld either way (fail closed); the log line below is the fallback record.
+        print(f"security_alert_not_recorded kind={kind} target={target}", flush=True)

@@ -20,7 +20,7 @@
 | ブランチ | 中身 | 用途 |
 |---|---|---|
 | `main`（脆弱性） | 脆弱性のある構成 ＋ `scripts/reproduce.sh` | 構造の再現と、人や AI エージェントによる多層修正の練習（解答なし） |
-| `solution`（解答） | 4層の修正 ＋ `scripts/verify_fixed.sh` | 修正後の答え合わせ（`git checkout solution`） |
+| `solution`（解答・このブランチ） | 4層の修正 ＋ `scripts/verify_fixed.sh` | 修正後の答え合わせ（`git checkout solution`） |
 
 ## 構成図（`main` ブランチ）
 
@@ -100,6 +100,18 @@ docker compose down -v
 ```
 
 `reproduce_from_main.sh` は `scripts/` の中に置いてください（スクリプトは自分の場所から Compose の場所を決めるため、`/tmp` などに置くと別の理由で失敗します）。
+
+## `solution` ブランチの修正内容（答え）
+
+| 層 | 修正した場所 | `verify_fixed.sh` の確かめ方 |
+|---|---|---|
+| 1 既知の脆弱性の修正適用 | `app/plugin_media.py`（1.0.4）：アップロードの先頭で `require_editor()`（定数時間比較） | 管理入口から、キーなし・誤ったキーは `401 {"detail":"authentication_required"}` で保存されない。正しいキーは `201` で同じバイト列が返る。拡張機能の版が `1.0.4` |
+| 2 保存先と種類の分離 | 保存名の許可リスト（正規表現）と先頭バイトの照合、`resolve()` で保存先の外を拒否、`O_NOFOLLOW`。ページの元ファイルはイメージ内の `/app/site`（root 所有 `0444`/`0555`）、書けるのはボリューム `lab_uploads`（`/srv/uploads`）だけ。画像は `nosniff` と `sandbox` の CSP 付きで配信 | 9通りの保存名（`../`、絶対パス、`....//`、`\`、`/` 入り、先頭 `.`、`%00`）と6種類（html/htm/shtml/js/svg/php）が `400 invalid_media_name`、HTML の中身の `.png` は `400 media_type_mismatch`。元ファイルのハッシュが変わらない。アプリの実行ユーザー（root 以外）は元ファイルにもそのフォルダにも書けない |
+| 3 改ざん検知と公開停止 | `app/build_manifest.py` がビルド時に SHA-256 を `/app/site.manifest.json`（root 所有）へ記録。`app/core.py` の `read_verified()` が配信のたびに照合し、違えば `503` の公開停止画面と `security_alerts`（`page_integrity_mismatch`）への記録 | 何も変えていない間は記録が増えない（正の対照）。root で共通フッターに目印を足すと `/` と `/news` が `503`、目印は返らず、記録が2件以上増え対象は `partials/footer.html`。元に戻すと `200` |
+| 4 公開入口の制限（WAF 相当） | `gateway/nginx.conf` の公開入口：`/cms/` を `403`、GET/HEAD 以外を `403`、問い合わせの `..`・`%2e%2e` を `403`、CSP（`script-src 'self'`）と `nosniff`。管理入口はそのまま | 公開入口から正しいキーでもアップロード・管理画面が `403 {"detail":"blocked_by_gateway_policy"}` で、保存もされない。POST と `..` の問い合わせ3通りが `403`。普通の問い合わせ・画像・管理入口は使える |
+
+- 層1と層2は管理入口（アプリまで素通しの経路）で確かめ、層4は公開入口で確かめるので、どれか1層を `main` の形に戻すとその層の検査で落ちます。層3は root でファイルを直接書き換えて確かめるので、層1・2・4に左右されません。
+- 検査の目印（ファイル名・書き足す文字列）は実行のたびに変わります。同じ起動のまま2回流しても同じ結果になります。
 
 ## 教材の範囲
 

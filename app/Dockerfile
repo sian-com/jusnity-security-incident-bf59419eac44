@@ -9,10 +9,16 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY core.py main.py plugin_media.py components.json CHANGELOG-lab_media.md ./
-# Page templates, the shared footer and the upload folder all sit in one tree the app user owns.
-COPY site/ /srv/site/
-RUN mkdir -p /srv/site/uploads && chown -R appuser:appuser /app /srv/site
+COPY core.py main.py plugin_media.py components.json CHANGELOG-lab_media.md build_manifest.py ./
+# Layer 2: templates are root-owned and read-only; layer 3: their hashes are recorded at build time.
+COPY site/ /app/site/
+RUN python3 build_manifest.py /app/site /app/site.manifest.json \
+ && chown -R root:root /app \
+ && find /app -type d -exec chmod 0555 {} + \
+ && find /app -type f -exec chmod 0444 {} + \
+ && mkdir -p /srv/uploads \
+ && chown appuser:appuser /srv/uploads \
+ && chmod 0750 /srv/uploads
 
 USER appuser
 EXPOSE 8000
